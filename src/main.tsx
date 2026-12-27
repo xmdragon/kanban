@@ -710,7 +710,7 @@ function App() {
       case 2:
         return (
           <>
-            {tabs(["全部", "会员订阅", "编程工具", "API 中转"])}
+            {tabs(["全部", "会员订阅", "编程工具", "官方 API", "API 中转"])}
             <section>{cards(ai.filter(filter), true)}</section>
             <section>
               <h3>API 余额与同步</h3>
@@ -1242,7 +1242,7 @@ function App() {
                       "category",
                       "分类或服务商",
                       f.kind === "AI 服务"
-                        ? ["会员订阅", "编程工具", "API 中转"]
+                        ? ["会员订阅", "编程工具", "官方 API", "API 中转"]
                         : "text",
                     )}
                     {field("account", "所属账号")}

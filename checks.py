@@ -46,7 +46,11 @@ def check(r):
         if r.get("path"):
             v = json.loads(content)
             for k in r["path"].split("."):
-                v = v[k]
+                if isinstance(v, list) and k in ("CNY", "USD"):
+                    # DeepSeek 的余额数组可能包含多个币种，不能依赖返回顺序。
+                    (v,) = [item for item in v if item.get("currency") == k]
+                else:
+                    v = v[k]
             import math
 
             amount = float(v) * float(r.get("scale") or 1)
