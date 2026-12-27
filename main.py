@@ -477,6 +477,9 @@ def update_oss(d):
                 require(d.get("ak") and d.get("sk"), "更换 Bucket 请重新填写凭据")
                 cfg.pop("account", None)
                 cfg.pop("packs", None)
+                cfg["accelerate"] = False
+            if "accelerate" in d:
+                cfg["accelerate"] = d["accelerate"] is True
             cfg["bucket"] = bucket
             if not cfg.get("ak"):
                 require("packs" in cfg, "需要专用只读凭据")
@@ -490,14 +493,14 @@ def update_oss(d):
                 x["end"] > now() and x["id"] not in current
                 for x in cfg.get("packs", [])
             ):
-                raise ValueError("未匹配原有有效包，请核对账号、资源包和权限")
+                raise oss_monitor.ReadError(
+                    "Bucket 统计成功，资源包列表未匹配已有有效包，请核对费用中心账号和包类型"
+                )
         except Exception as e:
             message = (
-                str(e)
-                if isinstance(e, ValueError)
-                and str(e).startswith(("无法读取", "资源包查询失败", "未匹配"))
-                else "阿里云读取失败"
+                str(e) if isinstance(e, oss_monitor.ReadError) else "阿里云读取失败"
             )
+            log("OSS 同步异常 · " + message)
             if op != "oss":
                 cfg.update(error=message, attempt=now())
                 save("oss", cfg)

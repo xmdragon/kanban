@@ -293,6 +293,8 @@ function App() {
       await refresh();
     } catch (e) {
       M(e.message);
+      if (d.op === "oss")
+        F((prev) => (prev ? { ...prev, feedback: e.message } : prev));
     } finally {
       B(false);
     }
@@ -383,6 +385,7 @@ function App() {
     F({
       op: "oss",
       bucket: o?.bucket || "",
+      accelerate: !!o?.accelerate,
       trafficLimit: o?.trafficLimit ?? 10,
       storageLimit: o?.storageLimit ?? 50,
     });
@@ -1129,10 +1132,23 @@ function App() {
                 )}
               </pre>
             </details>
+            <div className="row">
+              <input
+                id="oss-accelerate"
+                type="checkbox"
+                style={{ width: "auto" }}
+                checked={!!f.accelerate}
+                onChange={(e) => F({ ...f, accelerate: e.target.checked })}
+              />
+              <label htmlFor="oss-accelerate">
+                直连超时后使用加速域名查询统计（可能计费）
+              </label>
+            </div>
             {field("ak", "AccessKey ID", "password", !o)}
             {field("sk", "AccessKey Secret", "password", !o)}
             {field("trafficLimit", "流量总余量提醒（GB）", "number", true)}
             {field("storageLimit", "存储预估余量提醒（GB）", "number", true)}
+            {f.feedback && <p className="red">{f.feedback}</p>}
             <small>确认时先验证连接。验证失败保留原有数据。</small>
             {o?.linked && (
               <button

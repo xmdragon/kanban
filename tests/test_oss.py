@@ -77,3 +77,42 @@ class TestOss(unittest.TestCase):
             self.assertEqual(len(state["packs"]), 2)
             self.assertEqual(state["packs"][0]["left"], 1)
             self.assertIsNone(state["packs"][1]["left"])
+
+    def test_timeout_fallback_only(self):
+        from oss_monitor import bucket_stats, ReadError
+        from alibabacloud_oss_v2.exceptions import ServiceError, OperationError
+
+        cfg = dict(bucket="test-example", ak="dummy", sk="dummy", accelerate=True)
+        with patch("alibabacloud_oss_v2.Client") as client:
+            get = client.return_value.get_bucket_stat
+            get.side_effect = [
+                OperationError(name="GetBucketStat", error=TimeoutError()),
+                "ok",
+            ]
+            self.assertEqual(bucket_stats(cfg), ("ok", "传输加速"))
+            self.assertEqual(
+                [x.args[0].use_accelerate_endpoint for x in client.call_args_list],
+                [False, True],
+            )
+            get.reset_mock()
+            get.side_effect = OperationError(
+                name="GetBucketStat",
+                error=ServiceError(
+                    status_code=403,
+                    request_id="",
+                    ec="",
+                    timestamp="",
+                    request_target="",
+                    code="AccessDenied",
+                    message="private",
+                ),
+            )
+            with self.assertRaisesRegex(ReadError, "权限不足") as err:
+                bucket_stats(cfg)
+            self.assertNotIn("private", str(err.exception))
+            self.assertEqual(get.call_count, 1)
+            get.reset_mock()
+            get.side_effect = TimeoutError()
+            with self.assertRaisesRegex(ReadError, "网络超时"):
+                bucket_stats(dict(cfg, accelerate=False))
+            self.assertEqual(get.call_count, 1)

@@ -71,6 +71,7 @@ export function OssPanel({
         </small>
         <small className={o.linked && !o.error ? "green" : "amber"}>
           {o.linked ? "每 15 分钟同步" : "快照 · 未连接 API"} ·{" "}
+          {o.route && o.route + " · "}
           {stamp(o.checked)} 北京时间
         </small>
         {!compact && o.linked && (

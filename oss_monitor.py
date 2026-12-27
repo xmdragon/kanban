@@ -92,29 +92,86 @@ def packages(client):
     return result
 
 
-def fetch(cfg):
+class ReadError(ValueError):
+    """Safe, user-visible message. Never include SDK request details."""
+
+
+def failure(exc):
+    for _ in range(10):
+        if not exc:
+            break
+        code = getattr(exc, "code", None)
+        if code:
+            if code in (
+                "InvalidAccessKeyId",
+                "InvalidAccessKeyId.NotFound",
+                "InvalidAccessKeyId.Inactive",
+            ):
+                return "AccessKey ID 无效或已停用"
+            if code in ("SignatureDoesNotMatch", "InvalidAccessKeySecret"):
+                return "签名不匹配，请检查 AccessKey Secret"
+            if code in (
+                "AccessDenied",
+                "Forbidden",
+                "Unauthorized",
+                "Forbidden.RAM",
+            ) or str(code).startswith(("Forbidden.", "NoPermission")):
+                return "权限不足"
+            if code == "NoSuchBucket":
+                return "Bucket 不存在"
+            if code == "RequestTimeTooSkewed":
+                return "服务器时钟偏差"
+            if code == "InvalidBucketName":
+                return "Bucket 名称无效"
+            return "云端拒绝请求"
+        if isinstance(exc, TimeoutError) or type(exc).__name__ in (
+            "ConnectTimeoutError",
+            "ReadTimeoutError",
+            "ConnectTimeout",
+            "ReadTimeout",
+        ):
+            return "网络超时"
+        exc = getattr(exc, "_error", None) or exc.__cause__ or exc.__context__
+    return "网络或返回数据异常"
+
+
+def bucket_stats(cfg):
     import alibabacloud_oss_v2 as oss
+
+    for accelerated in (False, True):
+        options = oss.config.load_default()
+        options.credentials_provider = oss.credentials.StaticCredentialsProvider(
+            cfg["ak"], cfg["sk"]
+        )
+        options.region = "cn-shanghai"
+        options.connect_timeout = 4
+        options.readwrite_timeout = 8
+        options.retry_max_attempts = 1
+        options.use_accelerate_endpoint = accelerated
+        try:
+            stat = oss.Client(options).get_bucket_stat(
+                oss.models.GetBucketStatRequest(bucket=cfg["bucket"])
+            )
+            return stat, ("传输加速" if accelerated else "上海直连")
+        except Exception as exc:
+            why = failure(exc)
+            if not accelerated and why == "网络超时" and cfg.get("accelerate"):
+                continue
+            route = "上海直连超时，加速端点" if accelerated else "上海直连"
+            hint = "，请核对 oss:GetBucketStat" if why == "权限不足" else ""
+            raise ReadError(f"Bucket 统计 · {route}{why}{hint}") from None
+
+
+def fetch(cfg):
     from alibabacloud_bssopenapi20171214.client import Client
     from alibabacloud_tea_openapi.utils_models import Config
 
-    options = oss.config.load_default()
-    options.credentials_provider = oss.credentials.StaticCredentialsProvider(
-        cfg["ak"], cfg["sk"]
-    )
-    options.region = "cn-shanghai"
-    options.connect_timeout = 5
-    options.readwrite_timeout = 10
-    options.retry_max_attempts = 2
+    stat, route = bucket_stats(cfg)
     try:
-        stat = oss.Client(options).get_bucket_stat(
-            oss.models.GetBucketStatRequest(bucket=cfg["bucket"])
-        )
         standard = gb(stat.standard_storage, "byte")
         used = gb(stat.storage, "byte")
     except Exception:
-        raise ValueError(
-            "无法读取 Bucket 统计，请检查上海地域、凭据和 oss:GetBucketStat 授权"
-        ) from None
+        raise ReadError("Bucket 统计缺少有效的标准存储容量") from None
     try:
         client = Client(
             Config(
@@ -127,11 +184,12 @@ def fetch(cfg):
             )
         )
         packs = packages(client)
-    except Exception:
-        raise ValueError(
-            "资源包查询失败，请核对 bss:DescribeInstances 权限和计量单位"
-        ) from None
+    except Exception as exc:
+        why = failure(exc)
+        hint = "，请检查 bss:DescribeInstances" if why == "权限不足" else ""
+        raise ReadError(f"Bucket 统计成功（{route}），资源包查询{why}{hint}") from None
     return dict(
+        route=route,
         packs=packs,
         used=used,
         standard=standard,
@@ -157,6 +215,8 @@ def summary(cfg, now):
             "trafficLimit",
             "storageLimit",
             "source",
+            "route",
+            "accelerate",
         )
     }
     view["linked"] = bool(cfg.get("ak"))
