@@ -1,0 +1,15 @@
+[Unit]
+Description=Kanban read-only host metrics
+After=network-online.target
+[Service]
+DynamicUser=yes
+EnvironmentFile=/etc/kanban-agent.env
+ExecStart=/usr/local/bin/kanban-agent
+Restart=always
+RestartSec=15
+ProtectSystem=strict
+ProtectHome=yes
+NoNewPrivileges=yes
+PrivateTmp=yes
+[Install]
+WantedBy=multi-user.target

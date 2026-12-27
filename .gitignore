@@ -1,0 +1,8 @@
+.env*
+node_modules/
+dist/
+*.db
+__pycache__/
+*.pem
+*.key
+*.dump

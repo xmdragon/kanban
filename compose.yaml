@@ -1,0 +1,31 @@
+services:
+  db:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?}
+    volumes: [pg:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "postgres"]
+      interval: 5s
+      retries: 12
+  app:
+    build: .
+    restart: unless-stopped
+    environment:
+      DATABASE: postgresql+psycopg://postgres:${DB_PASSWORD}@db/postgres
+      APP_KEY: ${APP_KEY:?}
+      INITIAL_PASSWORD: ${INITIAL_PASSWORD:-}
+      ORIGIN: https://kanban.zhipinerp.com
+      TZ: Asia/Shanghai
+    depends_on:
+      db:
+        condition: service_healthy
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    ports: ["80:80","443:443"]
+    volumes: ["./Caddyfile:/etc/caddy/Caddyfile:ro", "certs:/data"]
+volumes:
+  pg:
+  certs:
