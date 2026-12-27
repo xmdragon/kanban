@@ -7,3 +7,5 @@ qrcode[pil]>=8,<9
 argon2-cffi>=25,<26
 cryptography>=46
 apscheduler>=3.11,<4
+alibabacloud-bssopenapi20171214==5.2.2
+alibabacloud-oss-v2==1.4.2

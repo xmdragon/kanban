@@ -1,3 +1,4 @@
+import { OssPanel } from "./Oss";
 import React, { useState as S, useEffect as E } from "react";
 import { createRoot } from "react-dom/client";
 import {
@@ -377,8 +378,42 @@ function App() {
     fees = rows
       .filter((r) => r.kind === "费用")
       .sort((a, b) => b.date.localeCompare(a.date));
-  const exp = assets.filter((r) => r.expiry).sort((a, b) => days(a) - days(b)),
-    urgent = assets
+  const o = data.oss;
+  const ossSetup = () =>
+    F({
+      op: "oss",
+      bucket: o?.bucket || "",
+      trafficLimit: o?.trafficLimit ?? 10,
+      storageLimit: o?.storageLimit ?? 50,
+    });
+  const ossPanel = (compact = false) => (
+    <OssPanel
+      compact={compact}
+      info={o}
+      configure={ossSetup}
+      refresh={() => run({ op: "ossSync" })}
+      busy={busy}
+      open={() => go(1, "阿里云 OSS")}
+    />
+  );
+  const packageDates = (o?.packs || [])
+    .filter((x) => x.active)
+    .map((x) => ({
+      id: x.id,
+      kind: "云服务",
+      oss: true,
+      name:
+        "OSS " +
+        (x.kind === "traffic" ? "下行流量包" : "标准存储包") +
+        " · " +
+        x.id.slice(-5),
+      account: o.bucket,
+      expiry: x.expiry.slice(0, 10),
+    }));
+  const exp = [...assets, ...packageDates]
+      .filter((r) => r.expiry)
+      .sort((a, b) => days(a) - days(b)),
+    urgent = [...assets, ...packageDates]
       .filter((r) => days(r) <= 30 || low(r))
       .sort((a, b) => days(a) - days(b));
   const online = (r) => Date.now() / 1000 - r.seen <= 90;
@@ -394,14 +429,16 @@ function App() {
   );
   const amount = price({ currency, price: +values.at(-1).toFixed(2) });
   const edit = (r: any = {}) =>
-    F({
-      op: "save",
-      kind: "服务器",
-      currency: "CNY",
-      unit: "%",
-      date: date(),
-      ...r,
-    });
+    r.oss
+      ? go(1, "阿里云 OSS")
+      : F({
+          op: "save",
+          kind: "服务器",
+          currency: "CNY",
+          unit: "%",
+          date: date(),
+          ...r,
+        });
   const add = (kind = "服务器") => (
     <button className="primary" onClick={() => edit({ kind })}>
       <Plus />
@@ -533,14 +570,25 @@ function App() {
       (items || []).filter((r) => !tab || tab === "全部" || r.category === tab),
     );
   const metrics = [
-    ["全部资产", assets.length, Layers, 1],
+    ["全部资产", assets.length + (o ? 1 + packageDates.length : 0), Layers, 1],
     [
       "即将到期",
       exp.filter((r) => days(r) >= 0 && days(r) <= 30).length,
       CalendarDays,
       6,
     ],
-    ["额度不足", assets.filter(low).length, TriangleAlert, 2],
+    [
+      "额度不足",
+      assets.filter(low).length +
+        (o
+          ? ["storage", "traffic"].filter((k) => o[k].left <= o[k + "Limit"])
+              .length
+          : 0),
+      TriangleAlert,
+      o && ["storage", "traffic"].some((k) => o[k].left <= o[k + "Limit"])
+        ? 1
+        : 2,
+    ],
     ["本月支出", amount, Wallet, 5],
   ] as any[];
   const copy = async (t) => {
@@ -608,6 +656,7 @@ function App() {
               </section>
               {trend}
             </div>
+            {o && ossPanel(true)}
             <section>
               <h3>
                 AI 服务
@@ -642,8 +691,17 @@ function App() {
       case 1:
         return (
           <>
-            {tabs(["全部", ...types])}
-            <section>{list(assets.filter(filter))}</section>
+            {tabs(["全部", "阿里云 OSS", ...types])}
+            {tab === "阿里云 OSS" ? (
+              ossPanel()
+            ) : (
+              <>
+                {o &&
+                  (!tab || tab === "全部" || tab === "云服务") &&
+                  ossPanel(true)}
+                <section>{list(assets.filter(filter))}</section>
+              </>
+            )}
           </>
         );
       case 2:
@@ -926,6 +984,8 @@ function App() {
             </section>
             <section>
               <h3>通知与外观</h3>
+              <button onClick={ossSetup}>阿里云 OSS 只读同步</button>
+              <br />
               <div className="row">
                 <button onClick={() => F({ ...settings, op: "settings" })}>
                   Telegram 与邮件设置
@@ -996,6 +1056,7 @@ function App() {
     );
   }
   const title = {
+    oss: "阿里云 OSS 只读同步",
     import: "导入剩余额度",
     recovery: "一次性恢复码",
     password: "修改登录密码",
@@ -1037,7 +1098,54 @@ function App() {
             </button>
           )}
         </h3>
-        {op === "import" ? (
+        {op === "oss" ? (
+          <>
+            <small>
+              华东 2（上海） · 每 15 分钟更新。请使用仅授予下列权限的 RAM
+              用户。凭据加密保存，留空保留原配置。
+            </small>
+            {field("bucket", "Bucket 名称", "text", true)}
+            <details>
+              <summary>查看只读 RAM 策略</summary>
+              <pre style={{ whiteSpace: "pre-wrap" }}>
+                {JSON.stringify(
+                  {
+                    Version: "1",
+                    Statement: [
+                      {
+                        Effect: "Allow",
+                        Action: ["bss:DescribeInstances"],
+                        Resource: "*",
+                      },
+                      {
+                        Effect: "Allow",
+                        Action: ["oss:GetBucketStat"],
+                        Resource: "acs:oss:*:*:" + f.bucket,
+                      },
+                    ],
+                  },
+                  null,
+                  2,
+                )}
+              </pre>
+            </details>
+            {field("ak", "AccessKey ID", "password", !o)}
+            {field("sk", "AccessKey Secret", "password", !o)}
+            {field("trafficLimit", "流量总余量提醒（GB）", "number", true)}
+            {field("storageLimit", "存储预估余量提醒（GB）", "number", true)}
+            <small>确认时先验证连接。验证失败保留原有数据。</small>
+            {o?.linked && (
+              <button
+                type="button"
+                onClick={() =>
+                  confirm("断开同步并移除凭据？") && run({ op: "ossPause" })
+                }
+              >
+                断开同步并移除凭据
+              </button>
+            )}
+          </>
+        ) : op === "import" ? (
           <>
             {field("asset", "AI 服务", ai, true)}
             {field("remaining", "剩余额度", "number", true)}

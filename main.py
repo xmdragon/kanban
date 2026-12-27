@@ -1,3 +1,4 @@
+import oss_monitor
 import os, time, json, hashlib, secrets, base64, io, datetime as dt, threading
 from fastapi import FastAPI, Request, Response, HTTPException
 from fastapi.responses import JSONResponse
@@ -168,6 +169,7 @@ def state(req: Request):
         if a.get("initial"):
             return {"initial": True}
         return dict(
+            oss=oss_monitor.summary(read("oss"), now()),
             rows=[public(r) for r in read("rows", [])],
             otp=bool(a.get("otp")),
             settings=public(read("settings", {})),
@@ -374,7 +376,9 @@ def action(req: Request, d: dict, res: Response):
                 save("rows", rows)
             log("更新保险箱" if vault else "更新记录 " + r.get("name", ""))
             return result
-        require(op in ("test", "sync"))
+        require(op in ("test", "sync", "oss", "ossSync", "ossPause"))
+    if op.startswith("oss"):
+        return update_oss(d)
     if op == "test":
         return {"message": send(read("settings", {}), "Kanban 通知测试")}
     tick(True)
@@ -433,6 +437,112 @@ def warnings(r, cfg):
                     yield name + "使用率过高"
 
 
+oss_job = threading.Lock()
+
+
+def update_oss(d):
+    import math, re
+
+    op = d["op"]
+    if not oss_job.acquire(False):
+        raise HTTPException(409, "正在同步，请稍后再试")
+    try:
+        cfg = read("oss", {})
+        if op == "ossPause":
+            for k in ("ak", "sk", "error"):
+                cfg.pop(k, None)
+            save("oss", cfg)
+            log("移除 OSS 同步凭据")
+            return {"message": "同步已停止，保留最后快照"}
+        if op == "oss":
+            for k in ("trafficLimit", "storageLimit"):
+                try:
+                    n = float(d.get(k, ""))
+                    require(math.isfinite(n) and n >= 0, "阈值不可为负")
+                    cfg[k] = n
+                except ValueError:
+                    raise HTTPException(400, "请输入阈值")
+            if d.get("ak") or d.get("sk"):
+                require(
+                    d.get("ak", "").strip() and d.get("sk", "").strip(),
+                    "请填写完整的专用凭据",
+                )
+                cfg.update(ak=d["ak"].strip(), sk=d["sk"].strip())
+            bucket = d.get("bucket", "").strip()
+            require(
+                re.fullmatch("[a-z0-9][a-z0-9-]{1,61}[a-z0-9]", bucket),
+                "Bucket 名称无效",
+            )
+            if bucket != cfg.get("bucket"):
+                require(d.get("ak") and d.get("sk"), "更换 Bucket 请重新填写凭据")
+                cfg.pop("account", None)
+                cfg.pop("packs", None)
+            cfg["bucket"] = bucket
+            if not cfg.get("ak"):
+                require("packs" in cfg, "需要专用只读凭据")
+                save("oss", cfg)
+                return {"message": "已保存提醒阈值"}
+        require(cfg.get("ak"), "请先填写只读凭据")
+        try:
+            fresh = oss_monitor.fetch(cfg)
+            current = {x["id"] for x in fresh["packs"]}
+            if any(
+                x["end"] > now() and x["id"] not in current
+                for x in cfg.get("packs", [])
+            ):
+                raise ValueError("未匹配原有有效包，请核对账号、资源包和权限")
+        except Exception as e:
+            message = (
+                str(e)
+                if isinstance(e, ValueError)
+                and str(e).startswith(("无法读取", "资源包查询失败", "未匹配"))
+                else "阿里云读取失败"
+            )
+            if op != "oss":
+                cfg.update(error=message, attempt=now())
+                save("oss", cfg)
+            raise HTTPException(400, message)
+        cfg.update(fresh, checked=now(), attempt=now(), source="API", error="")
+        save("oss", cfg)
+        if op == "oss":
+            log("已验证 OSS 只读连接并保存")
+        return {"message": "OSS 同步成功"}
+    finally:
+        oss_job.release()
+
+
+def poll_oss(cfg, force):
+    stored = read("oss")
+    if not stored:
+        return
+    if stored.get("ak") and (force or now() - stored.get("attempt", 0) >= 900):
+        try:
+            update_oss({"op": "ossSync"})
+        except HTTPException:
+            pass
+    data = oss_monitor.summary(read("oss"), now())
+    active = []
+    if data["error"]:
+        active.append("同步失败，保留上次数据")
+    for key, label in [("traffic", "下行流量"), ("storage", "标准存储预估")]:
+        if data[key]["left"] <= data[key + "Limit"]:
+            active.append(label + "总余量不足（≤ " + str(data[key + "Limit"]) + " GB）")
+    for pack in data["packs"]:
+        if pack["active"]:
+            for warning in warnings(dict(expiry=pack["expiry"][:10]), cfg):
+                active.append(pack["id"] + " " + warning)
+    previous = read("ossAlerts", [])
+    if previous != active:
+        save("ossAlerts", active)
+        for msg in active:
+            if msg in previous:
+                continue
+            message = "阿里云 OSS · " + msg
+            with lock:
+                save("alerts", [[now(), message]] + read("alerts", [])[:199])
+            log(send(cfg, message))
+
+
 job = threading.Lock()
 
 
@@ -441,6 +551,7 @@ def tick(force=False):
         return
     try:
         cfg = read("settings", {})
+        poll_oss(cfg, force)
         for original in read("rows", []):
             patch = {}
             if (

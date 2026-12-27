@@ -722,3 +722,18 @@ h3 input {
   margin-left: auto;
   font-size: 14px;
 }
+.oss .cards {
+  margin: 16px 0;
+}
+.oss h3 {
+  flex-wrap: wrap;
+}
+.oss .entry {
+  flex-wrap: wrap;
+}
+.oss .entry .grow {
+  min-width: 180px;
+}
+.oss .card b {
+  flex-wrap: wrap;
+}
