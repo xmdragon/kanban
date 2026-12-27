@@ -122,7 +122,7 @@ app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None
 async def origin(req, call_next):
     if (
         req.method != "GET"
-        and req.url.path != "/api/report"
+        and req.url.path not in ("/api/report", "/api/kick-report")
         and (
             req.headers.get("origin") != os.environ["ORIGIN"]
             or req.headers.get("x-kanban") != "1"
@@ -407,7 +407,40 @@ def report(req: Request, d: dict):
         return {}
 
 
+@app.post("/api/kick-report")
+def kick_report(req: Request, d: dict):
+    header = req.headers.get("authorization", "")
+    expected = read("kick_digest")
+    require(
+        expected and header.startswith("Bearer ")
+        and secrets.compare_digest(expected, digest(header[7:])),
+        "未授权", 403,
+    )
+    require(set(d) <= {"instant", "next_day"} and all(
+        type(v) is int and 0 <= v < 2**63 for v in d.values()
+    ), "点数格式错误")
+    with lock:
+        rows = read("rows", [])
+        updated = []
+        for r in rows:
+            key = r.get("kick")
+            if not key or r["kind"] != "云服务":
+                continue
+            if key not in d:
+                r.update(status="异常")
+                continue
+            value = str(d[key])
+            r.update(remaining=value, checked=now(), status="正常",
+                     samples=(r.get("samples", []) + [[now(), value]])[-672:])
+            updated.append(key)
+        save("rows", rows)
+    return {"updated": updated}
+
+
 def warnings(r, cfg):
+    if r.get("kick") and now() - r.get("checked", 0) > 2400:
+        yield "踢跟卖点数上报超时"
+
     if r.get("expiry"):
         days = (dt.date.fromisoformat(r["expiry"]) - dt.date.today()).days
         if days in [

@@ -487,6 +487,7 @@ function App() {
       <span className="grow">
         <b>{r.name}</b>
         <small>{r.account || r.ip || r.category || r.kind}</small>
+        {r.kick && <small>上报{r.status} · {stamp(r.checked)}</small>}
       </span>
       {r.remaining !== undefined && r.remaining !== "" && (
         <span className={low(r) ? "red" : ""}>
