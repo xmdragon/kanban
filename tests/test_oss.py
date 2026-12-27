@@ -116,3 +116,28 @@ class TestOss(unittest.TestCase):
             with self.assertRaisesRegex(ReadError, "网络超时"):
                 bucket_stats(dict(cfg, accelerate=False))
             self.assertEqual(get.call_count, 1)
+
+    def test_mainland_billing_identifiers(self):
+        from oss_monitor import package_kind, timestamp, CST
+        from datetime import datetime
+
+        item = SimpleNamespace(
+            region="china-common", package_type=None, remark="下行流量包(中国内地)"
+        )
+        self.assertEqual(package_kind(item), "traffic")
+        item.remark = "标准存储包（中国内地）"
+        self.assertEqual(package_kind(item), "storage")
+        item.remark = None
+        item.package_type = "FPT_ossbag_periodMonthlyAcc_NetworkOut_china_common"
+        self.assertEqual(package_kind(item), "traffic")
+        item.package_type = "FPT_ossbag_absolute_Storage_china_common"
+        self.assertEqual(package_kind(item), "storage")
+        item.package_type = "FPT_ossbag_absolute_Storage_sh"
+        item.region = "cn-shanghai"
+        self.assertIsNone(package_kind(item))
+        self.assertEqual(
+            datetime.fromtimestamp(timestamp("2027-01-29T23:00:00Z"), CST).strftime(
+                "%Y-%m-%d %H:%M"
+            ),
+            "2027-01-30 07:00",
+        )

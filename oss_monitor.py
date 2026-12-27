@@ -25,6 +25,33 @@ def gb(amount, unit):
     return float(n * Decimal(1024) ** power)
 
 
+# Billing API codes do not depend on the localized names shown by the OSS console.
+PACKAGE_KINDS = {
+    "fpt_ossbag_periodmonthlyacc_networkout_china_common": "traffic",
+    "fpt_ossbag_absolute_storage_china_common": "storage",
+}
+
+
+def package_kind(item):
+    code = (item.package_type or "").strip().lower()
+    if code in PACKAGE_KINDS:
+        return PACKAGE_KINDS[code]
+    # Never fold regional or overseas packages into the mainland quota.
+    region = (item.region or "").lower().replace("_", "-")
+    if region and region != "china-common":
+        return None
+    name = (
+        (item.remark or "")
+        .replace(" ", "")
+        .replace("（", "(")
+        .replace("）", ")")
+        .replace("中国内地", "中国大陆")
+    )
+    return {"下行流量包(中国大陆)": "traffic", "标准存储包(中国大陆)": "storage"}.get(
+        name
+    )
+
+
 def packages(client):
     from alibabacloud_bssopenapi20171214.models import (
         QueryResourcePackageInstancesRequest,
@@ -52,19 +79,8 @@ def packages(client):
                 "OSSBAG-"
             ):
                 continue
-            name = (
-                (item.remark or "")
-                .replace(" ", "")
-                .replace("（", "(")
-                .replace("）", ")")
-            )
-            if "中国大陆" not in name:
-                continue
-            if name.startswith("下行流量包"):
-                kind = "traffic"
-            elif name.startswith("标准存储包"):
-                kind = "storage"
-            else:
+            kind = package_kind(item)
+            if kind is None:
                 continue
             result.append(
                 dict(
