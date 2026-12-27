@@ -431,17 +431,22 @@ function App() {
     total.reduce((n, r) => n + (+r.date.slice(-2) <= i + 1 ? +r.price : 0), 0),
   );
   const amount = price({ currency, price: +values.at(-1).toFixed(2) });
+  const volc = assets.find((r) => r.volc);
+  const volcSetup = () =>
+    F({ op: "volc", id: volc?.id, threshold: volc?.threshold ?? "20" });
   const edit = (r: any = {}) =>
-    r.oss
-      ? go(1, "阿里云 OSS")
-      : F({
-          op: "save",
-          kind: "服务器",
-          currency: "CNY",
-          unit: "%",
-          date: date(),
-          ...r,
-        });
+    r.volc
+      ? volcSetup()
+      : r.oss
+        ? go(1, "阿里云 OSS")
+        : F({
+            op: "save",
+            kind: "服务器",
+            currency: "CNY",
+            unit: "%",
+            date: date(),
+            ...r,
+          });
   const add = (kind = "服务器") => (
     <button className="primary" onClick={() => edit({ kind })}>
       <Plus />
@@ -487,7 +492,16 @@ function App() {
       <span className="grow">
         <b>{r.name}</b>
         <small>{r.account || r.ip || r.category || r.kind}</small>
-        {r.kick && <small>上报{r.status} · {stamp(r.checked)}</small>}
+        {r.volc && (
+          <small>
+            同步{r.status} · {stamp(r.checked)}
+          </small>
+        )}
+        {r.kick && (
+          <small>
+            上报{r.status} · {stamp(r.checked)}
+          </small>
+        )}
       </span>
       {r.remaining !== undefined && r.remaining !== "" && (
         <span className={low(r) ? "red" : ""}>
@@ -620,7 +634,9 @@ function App() {
         <small>
           最近 {span.toFixed(1)} 天消耗 {cost.toFixed(2)} {r.unit}{" "}
           {cost > 0 && span >= 1
-            ? " · 预计可用 " + Math.floor((+r.remaining * span) / cost) + " 天"
+            ? " · 预计可用 " +
+              Math.max(0, Math.floor((+r.remaining * span) / cost)) +
+              " 天"
             : ""}
         </small>
         <Chart values={history.map((x) => +x[1])} />
@@ -704,6 +720,16 @@ function App() {
                   (!tab || tab === "全部" || tab === "云服务") &&
                   ossPanel(true)}
                 <section>{list(assets.filter(filter))}</section>
+                {volc && filter(volc) && (
+                  <section>
+                    {consumption(volc) ?? (
+                      <small>
+                        火山引擎 ·
+                        采集第二次余额后显示趋势，满一天后按消耗估算可用天数。
+                      </small>
+                    )}
+                  </section>
+                )}
               </>
             )}
           </>
@@ -988,6 +1014,7 @@ function App() {
             </section>
             <section>
               <h3>通知与外观</h3>
+              <button onClick={volcSetup}>火山引擎余额监控</button>{" "}
               <button onClick={ossSetup}>阿里云 OSS 只读同步</button>
               <br />
               <div className="row">
@@ -1060,6 +1087,7 @@ function App() {
     );
   }
   const title = {
+    volc: "火山引擎余额监控",
     oss: "阿里云 OSS 只读同步",
     import: "导入剩余额度",
     recovery: "一次性恢复码",
@@ -1102,7 +1130,36 @@ function App() {
             </button>
           )}
         </h3>
-        {op === "oss" ? (
+        {op === "volc" ? (
+          <>
+            <small>
+              每 15 分钟查询人民币可用余额。专用 IAM 用户只需
+              billing:QueryBalanceAcct 权限。凭据加密保存。
+            </small>
+            {volc && (
+              <p>
+                上次余额 ¥{volc.remaining} · 同步{volc.status} ·{" "}
+                {stamp(volc.checked)}
+              </p>
+            )}
+            {field(
+              "ak",
+              "Access Key ID",
+              "password",
+              !volc,
+              "已配置时留空保留",
+            )}
+            {field(
+              "sk",
+              "Secret Access Key",
+              "password",
+              !volc,
+              "已配置时留空保留",
+            )}
+            {field("threshold", "低于或等于时提醒（元）", "number", true)}
+            <small>保存时立即验证。查询失败时保留上次余额。</small>
+          </>
+        ) : op === "oss" ? (
           <>
             <small>
               华东 2（上海） · 每 15 分钟更新。请使用仅授予下列权限的 RAM

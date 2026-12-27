@@ -9,3 +9,4 @@ cryptography>=46
 apscheduler>=3.11,<4
 alibabacloud-bssopenapi20171214==5.2.2
 alibabacloud-oss-v2==1.4.2
+volcenginesdk-billing==5.0.65

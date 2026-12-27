@@ -1,4 +1,5 @@
 import oss_monitor
+from volc_balance import check_balance
 import os, time, json, hashlib, secrets, base64, io, datetime as dt, threading
 from fastapi import FastAPI, Request, Response, HTTPException
 from fastapi.responses import JSONResponse
@@ -306,6 +307,7 @@ def action(req: Request, d: dict, res: Response):
             r = d["row"]
             i = r.get("id") or secrets.token_hex(10)
             old = next((x for x in rows if x["id"] == i), {})
+            require(not old.get("volc") or op == "delete", "请使用火山引擎余额设置")
             rows = [x for x in rows if x["id"] != i]
             result = {}
             if op == "renew":
@@ -376,13 +378,65 @@ def action(req: Request, d: dict, res: Response):
                 save("rows", rows)
             log("更新保险箱" if vault else "更新记录 " + r.get("name", ""))
             return result
-        require(op in ("test", "sync", "oss", "ossSync", "ossPause"))
+        require(op in ("test", "sync", "oss", "ossSync", "ossPause", "volc"))
+    if op == "volc":
+        return configure_volc(d)
     if op.startswith("oss"):
         return update_oss(d)
     if op == "test":
         return {"message": send(read("settings", {}), "Kanban 通知测试")}
     tick(True)
     return {}
+
+
+def configure_volc(d):
+    old = next((r for r in read("rows", []) if r.get("volc")), {})
+    secret = {k: str(d.get(k, "")).strip() for k in ("ak", "sk")}
+    if not any(secret.values()):
+        secret = old.get("secret", {})
+    require(
+        secret.get("ak") and secret.get("sk"),
+        "请同时填写 Access Key ID 和 Secret Access Key",
+    )
+    threshold = str(d.get("threshold", "20"))
+    import math
+
+    try:
+        require(
+            math.isfinite(float(threshold)) and float(threshold) >= 0, "预警阈值无效"
+        )
+    except ValueError:
+        raise HTTPException(400, "预警阈值无效")
+    patch = check_balance(secret)
+    require("remaining" in patch, "余额查询失败，请核对密钥、余额查询权限与网络")
+    with lock:
+        rows = read("rows", [])
+        current = next((r for r in rows if r.get("volc")), {})
+        require(
+            current.get("id") == old.get("id")
+            and current.get("secret") == old.get("secret"),
+            "配置已变更，请刷新",
+        )
+        if not current:
+            current = dict(
+                id=secrets.token_hex(10),
+                kind="云服务",
+                volc=True,
+                name="火山引擎 · 可用余额",
+                category="火山引擎",
+                unit="元",
+                currency="CNY",
+            )
+            rows.insert(0, current)
+        if secret != old.get("secret"):
+            current["samples"] = []
+        current.update(patch, secret=secret, threshold=threshold, checked=now())
+        current["samples"] = (
+            current.get("samples", []) + [[now(), patch["remaining"]]]
+        )[-672:]
+        save("rows", rows)
+        log("更新火山引擎余额监控")
+    return {"message": "火山引擎余额已同步"}
 
 
 @app.post("/api/report")
@@ -412,13 +466,17 @@ def kick_report(req: Request, d: dict):
     header = req.headers.get("authorization", "")
     expected = read("kick_digest")
     require(
-        expected and header.startswith("Bearer ")
+        expected
+        and header.startswith("Bearer ")
         and secrets.compare_digest(expected, digest(header[7:])),
-        "未授权", 403,
+        "未授权",
+        403,
     )
-    require(set(d) <= {"instant", "next_day"} and all(
-        type(v) is int and 0 <= v < 2**63 for v in d.values()
-    ), "点数格式错误")
+    require(
+        set(d) <= {"instant", "next_day"}
+        and all(type(v) is int and 0 <= v < 2**63 for v in d.values()),
+        "点数格式错误",
+    )
     with lock:
         rows = read("rows", [])
         updated = []
@@ -430,8 +488,12 @@ def kick_report(req: Request, d: dict):
                 r.update(status="异常")
                 continue
             value = str(d[key])
-            r.update(remaining=value, checked=now(), status="正常",
-                     samples=(r.get("samples", []) + [[now(), value]])[-672:])
+            r.update(
+                remaining=value,
+                checked=now(),
+                status="正常",
+                samples=(r.get("samples", []) + [[now(), value]])[-672:],
+            )
             updated.append(key)
         save("rows", rows)
     return {"updated": updated}
@@ -591,15 +653,21 @@ def tick(force=False):
         for original in read("rows", []):
             patch = {}
             if (
-                original.get("url")
-                and (original["kind"] == "监控" or original.get("path"))
-                and (
-                    force
-                    or now() - original.get("checked", 0)
-                    >= (60 if original["kind"] == "监控" else 900)
+                original.get("volc")
+                or (
+                    original.get("url")
+                    and (original["kind"] == "监控" or original.get("path"))
                 )
+            ) and (
+                force
+                or now() - original.get("checked", 0)
+                >= (60 if original["kind"] == "监控" else 900)
             ):
-                patch = check(original)
+                patch = (
+                    check_balance(original["secret"])
+                    if original.get("volc")
+                    else check(original)
+                )
                 patch["checked"] = now()
                 patch["checks"] = original.get("checks", [])[-47:] + [
                     patch["status"] == "正常"
@@ -607,7 +675,11 @@ def tick(force=False):
             with lock:
                 rows = read("rows", [])
                 r = next((x for x in rows if x["id"] == original["id"]), None)
-                if not r or r.get("url") != original.get("url"):
+                if (
+                    not r
+                    or r.get("url") != original.get("url")
+                    or r.get("secret") != original.get("secret")
+                ):
                     continue
                 if "remaining" in patch:
                     patch["samples"] = (
