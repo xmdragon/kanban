@@ -85,8 +85,12 @@ const due = (r) =>
         : days(r) === Infinity
           ? "长期"
           : days(r) + " 天后到期";
+const membership = (r) => r.kind === "AI 服务" && r.category === "会员订阅";
 const low = (r) =>
-  r.threshold && r.remaining !== "" && +r.remaining <= +r.threshold;
+  !membership(r) &&
+  r.threshold &&
+  r.remaining !== "" &&
+  +r.remaining <= +r.threshold;
 const price = (r) =>
   (({ CNY: "¥", USD: "$", HKD: "HK$" })[r.currency] || "¥") +
   Number(r.price || 0).toLocaleString();
@@ -503,7 +507,7 @@ function App() {
           </small>
         )}
       </span>
-      {r.remaining !== undefined && r.remaining !== "" && (
+      {!membership(r) && r.remaining !== undefined && r.remaining !== "" && (
         <span className={low(r) ? "red" : ""}>
           {r.remaining} {r.unit}
         </span>
@@ -547,19 +551,30 @@ function App() {
               {r.name}
             </b>
             <small>{r.category || r.account || "AI 服务"}</small>
-            <div className="between">
-              剩余额度
-              <strong className={low(r) ? "red" : ""}>
-                {r.remaining || "—"} {r.unit}
-              </strong>
-            </div>
-            {r.total > 0 && <Bar value={percent(r)} />}
+            {membership(r) ? (
+              <div className="between">
+                <span>{r.auto === "开启" ? "自动续费" : "到期日"}</span>
+                <strong>{r.expiry || "未设置"}</strong>
+              </div>
+            ) : (
+              <>
+                <div className="between">
+                  剩余额度
+                  <strong className={low(r) ? "red" : ""}>
+                    {r.remaining || "—"} {r.unit}
+                  </strong>
+                </div>
+                {r.total > 0 && <Bar value={percent(r)} />}
+              </>
+            )}
             <small>
               <Clock />
-              {r.reset ? r.reset.replace("T", " ") + " 重置" : due(r)}
+              {!membership(r) && r.reset
+                ? r.reset.replace("T", " ") + " 重置"
+                : due(r)}
             </small>
-            {full && quota(r)}
-            {full && (
+            {full && !membership(r) && quota(r)}
+            {full && !membership(r) && (
               <small>
                 {r.path
                   ? (r.status || "待同步") + " · " + stamp(r.checked)
@@ -570,7 +585,7 @@ function App() {
         ))}
       </div>
     ) : (
-      <Empty>添加订阅或 API 余额后在这里查看额度</Empty>
+      <Empty>暂无 AI 服务</Empty>
     );
   const quota = (r: any) =>
     r.week !== undefined && r.week !== "" ? (
@@ -741,8 +756,13 @@ function App() {
             <section>{cards(ai.filter(filter), true)}</section>
             <section>
               <h3>API 余额与同步</h3>
-              {list(ai.filter((r) => r.path || r.category === "API 中转"))}
-              {ai.map(consumption)}
+              {list(
+                ai.filter(
+                  (r) =>
+                    !membership(r) && (r.path || r.category === "API 中转"),
+                ),
+              )}
+              {ai.filter((r) => !membership(r)).map(consumption)}
             </section>
           </>
         );
@@ -1221,7 +1241,12 @@ function App() {
           </>
         ) : op === "import" ? (
           <>
-            {field("asset", "AI 服务", ai, true)}
+            {field(
+              "asset",
+              "AI 服务",
+              ai.filter((r) => !membership(r)),
+              true,
+            )}
             {field("remaining", "剩余额度", "number", true)}
           </>
         ) : op === "recovery" ? (
@@ -1306,51 +1331,61 @@ function App() {
                     {field("account", "所属账号")}
                     {field("expiry", "到期日", "date")}
                     {field("auto", "自动续费", ["开启", "关闭", "未知"])}
-                    <div className="pair">
-                      {field("remaining", "剩余额度", "number")}
-                      {field("total", "总额度", "number")}
-                      {field("unit", "单位")}
-                      {field("threshold", "低于或等于时提醒", "number")}
-                    </div>
-                    {field("reset", "额度重置时间", "datetime-local")}
-                    {f.kind === "AI 服务" && (
-                      <details open={!!f.week}>
-                        <summary>每周额度</summary>
-                        {field("week", "本周剩余百分比", "number")}
-                        {field("weekReset", "本周重置时间", "datetime-local")}
-                      </details>
-                    )}
-                    {f.kind === "服务器" && (
+                    {membership(f) ? (
+                      field("url", "管理地址", "url")
+                    ) : (
                       <>
-                        {field("ip", "IP 或主机名")}
-                        {field("spec", "规格及地域")}
+                        <div className="pair">
+                          {field("remaining", "剩余额度", "number")}
+                          {field("total", "总额度", "number")}
+                          {field("unit", "单位")}
+                          {field("threshold", "低于或等于时提醒", "number")}
+                        </div>
+                        {field("reset", "额度重置时间", "datetime-local")}
+                        {f.kind === "AI 服务" && (
+                          <details open={!!f.week}>
+                            <summary>每周额度</summary>
+                            {field("week", "本周剩余百分比", "number")}
+                            {field(
+                              "weekReset",
+                              "本周重置时间",
+                              "datetime-local",
+                            )}
+                          </details>
+                        )}
+                        {f.kind === "服务器" && (
+                          <>
+                            {field("ip", "IP 或主机名")}
+                            {field("spec", "规格及地域")}
+                          </>
+                        )}
+                        <details open={!!f.path}>
+                          <summary>管理地址与自动同步</summary>
+                          {field(
+                            "url",
+                            "控制台或查询地址",
+                            "url",
+                            !!f.path,
+                            "https://",
+                          )}
+                          {field(
+                            "path",
+                            "JSON 数值路径 · 填写后每 15 分钟同步",
+                            "text",
+                            false,
+                            "data.balance",
+                          )}
+                          {field("scale", "余额换算乘数", "number", false, "1")}
+                          {field(
+                            "secret",
+                            "Bearer Token",
+                            "password",
+                            false,
+                            "留空保留，换地址后需重填",
+                          )}
+                        </details>
                       </>
                     )}
-                    <details open={!!f.path}>
-                      <summary>管理地址与自动同步</summary>
-                      {field(
-                        "url",
-                        "控制台或查询地址",
-                        "url",
-                        !!f.path,
-                        "https://",
-                      )}
-                      {field(
-                        "path",
-                        "JSON 数值路径 · 填写后每 15 分钟同步",
-                        "text",
-                        false,
-                        "data.balance",
-                      )}
-                      {field("scale", "余额换算乘数", "number", false, "1")}
-                      {field(
-                        "secret",
-                        "Bearer Token",
-                        "password",
-                        false,
-                        "留空保留，换地址后需重填",
-                      )}
-                    </details>
                   </>
                 )}
                 <div className="pair">
